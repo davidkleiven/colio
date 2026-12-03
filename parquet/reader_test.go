@@ -87,6 +87,36 @@ func TestReadAllInBatches(t *testing.T) {
 
 }
 
+func TestReadAcrossRowGroups(t *testing.T) {
+	data := []Person{
+		{Name: "John", Age: 52, CreatedAt: time.Now().UTC()},
+		{Name: "Susan", Age: 48, CreatedAt: time.Now().UTC()},
+		{Name: "Axel", Age: 33, CreatedAt: time.Now().UTC()},
+	}
+
+	var buf bytes.Buffer
+	pr := parquetgo.NewGenericWriter[Person](&buf, parquetgo.MaxRowsPerRowGroup(1))
+	n, err := pr.Write(data)
+	require.NoError(t, err)
+	require.Equal(t, len(data), n)
+	pr.Close()
+
+	file, err := parquetgo.OpenFile(bytes.NewReader(buf.Bytes()), int64(buf.Len()))
+	require.NoError(t, err)
+	require.Greater(t, len(file.RowGroups()), 1, "file should have multiple row groups")
+
+	var got []Person
+	var result PersonSoa
+	result.Allocate(2)
+	err = NewReader(bytes.NewReader(buf.Bytes()), int64(buf.Len())).Bind(&result).
+		Read(func(batch *PersonSoa, n int) error {
+			got = append(got, slices.Collect(batch.ToAos())[:n]...)
+			return nil
+		})
+	require.ErrorIs(t, err, io.EOF)
+	require.Equal(t, data, got)
+}
+
 func TestReadListColumns(t *testing.T) {
 	moment := func(ms int64) time.Time { return time.UnixMilli(ms).UTC() }
 	data := []Event{
