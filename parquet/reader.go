@@ -57,7 +57,14 @@ func (r *Reader) Bind(dst colio.Columnar) *Reader {
 		return r
 	}
 	r.batch = dst
-	chunks := r.file.RowGroups()[0].ColumnChunks()
+	rowGroups := r.file.RowGroups()
+	if len(rowGroups) == 0 {
+		r.Err = fmt.Errorf("parquet file has no row groups")
+		return r
+	}
+	// ponytail: reads every row group; schema mismatch across groups would
+	// panic inside MultiRowGroup, but chunks from one file share a schema
+	chunks := parquetgo.MultiRowGroup(rowGroups...).ColumnChunks()
 	for _, col := range dst.Columns() {
 		name := col.ParquetName()
 		found := false
