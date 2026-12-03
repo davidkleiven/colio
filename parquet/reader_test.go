@@ -306,6 +306,97 @@ func TestDelete(t *testing.T) {
 	require.Equal(t, persons[0].Name, "Susan")
 }
 
+func TestFilterByRowGroupStatistics(t *testing.T) {
+	data := []Person{
+		{Name: "John", Age: 52, CreatedAt: time.Now().UTC()},
+		{Name: "Susan", Age: 48, CreatedAt: time.Now().UTC()},
+		{Name: "Axel", Age: 33, CreatedAt: time.Now().UTC()},
+		{Name: "Liv", Age: 10, CreatedAt: time.Now().UTC()},
+		{Name: "Ada", Age: 90, CreatedAt: time.Now().UTC()},
+		{Name: "Eli", Age: 100, CreatedAt: time.Now().UTC()},
+	}
+
+	var buf bytes.Buffer
+	pr := parquetgo.NewGenericWriter[Person](&buf, parquetgo.MaxRowsPerRowGroup(2))
+	n, err := pr.Write(data)
+	require.NoError(t, err)
+	require.Equal(t, len(data), n)
+	require.NoError(t, pr.Close())
+
+	file, err := parquetgo.OpenFile(bytes.NewReader(buf.Bytes()), int64(buf.Len()))
+	require.NoError(t, err)
+	require.Len(t, file.RowGroups(), 3)
+
+	t.Run("prunes row groups", func(t *testing.T) {
+		var got []Person
+		var result PersonSoa
+		result.Allocate(2)
+		err := NewReader(bytes.NewReader(buf.Bytes()), int64(buf.Len())).
+			Filter("age", func(s Stats[int64]) bool { return s.Max >= 40 && s.Min <= 60 }).
+			Bind(&result).
+			Read(func(batch *PersonSoa, n int) error {
+				got = append(got, slices.Collect(batch.ToAos())[:n]...)
+				return nil
+			})
+		require.ErrorIs(t, err, io.EOF)
+		require.Equal(t, data[:2], got)
+	})
+
+	t.Run("chained filters", func(t *testing.T) {
+		var got []Person
+		var result PersonSoa
+		result.Allocate(2)
+		err := NewReader(bytes.NewReader(buf.Bytes()), int64(buf.Len())).
+			Filter("age", func(s Stats[int64]) bool { return s.Max >= 40 && s.Min <= 60 }).
+			Filter("age", func(s Stats[int64]) bool { return s.Max <= 55 }).
+			Bind(&result).
+			Read(func(batch *PersonSoa, n int) error {
+				got = append(got, slices.Collect(batch.ToAos())[:n]...)
+				return nil
+			})
+		require.ErrorIs(t, err, io.EOF)
+		require.Equal(t, data[:2], got)
+	})
+
+	t.Run("int type parameter", func(t *testing.T) {
+		count := 0
+		var result PersonSoa
+		result.Allocate(2)
+		err := NewReader(bytes.NewReader(buf.Bytes()), int64(buf.Len())).
+			Filter("age", func(s Stats[int]) bool { return s.Max >= 40 && s.Min <= 60 }).
+			Bind(&result).
+			Read(func(_ *PersonSoa, n int) error { count += n; return nil })
+		require.ErrorIs(t, err, io.EOF)
+		require.Equal(t, 2, count)
+	})
+
+	t.Run("nothing matches", func(t *testing.T) {
+		var result PersonSoa
+		err := NewReader(bytes.NewReader(buf.Bytes()), int64(buf.Len())).
+			Filter("age", func(Stats[int64]) bool { return false }).
+			Bind(&result).
+			Read[*PersonSoa](nil)
+		require.ErrorIs(t, err, io.EOF)
+		require.Equal(t, 0, result.Cap())
+	})
+
+	t.Run("unbound column", func(t *testing.T) {
+		var result PersonSoa
+		err := NewReader(bytes.NewReader(buf.Bytes()), int64(buf.Len())).
+			Filter("nope", func(s Stats[int64]) bool { return true }).
+			Bind(&result).Err
+		require.ErrorContains(t, err, `predicate references column "nope" which is not bound`)
+	})
+
+	t.Run("type mismatch", func(t *testing.T) {
+		var result PersonSoa
+		err := NewReader(bytes.NewReader(buf.Bytes()), int64(buf.Len())).
+			Filter("age", func(s Stats[string]) bool { return true }).
+			Bind(&result).Err
+		require.ErrorContains(t, err, "cannot read")
+	})
+}
+
 var (
 	_ colio.Aoser[Person] = (*PersonSoa)(nil)
 	_                     = EmbeddedParentSoa{}.Name // Verify parent gets field of child
