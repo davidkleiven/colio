@@ -172,7 +172,7 @@ func (r *Reader) Filter[T any](name string, match func(Stats[T]) bool) *Reader {
 		match: func(chunk parquetgo.ColumnChunk) (bool, error) {
 			stats, ok := chunk.(statsChunk)
 			if !ok {
-				return true, nil // ponytail: no footer statistics, keep the group
+				return true, nil // no footer statistics, keep the group
 			}
 			conv, err := statsConverter[T](chunk)
 			if err != nil {
