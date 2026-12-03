@@ -108,8 +108,9 @@ func (r *Reader) Read[T colio.Columnar](process func(T, int) error) error {
 		return fmt.Errorf("Incompatible types: %T", zero)
 	}
 
-	n := r.batch.Cap()
+	batchSize := r.batch.Cap()
 	for {
+		n := batchSize
 		for _, col := range r.columns {
 			read, err := col.decoder.Read(n)
 			if err != nil && err != io.EOF {
